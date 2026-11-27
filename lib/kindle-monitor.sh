@@ -19,7 +19,11 @@ mkdir -p "$DIR"
 
 restore_ui() {
     lipc-set-prop com.lab126.powerd preventScreenSaver 0
+    eips -c
     start lab126_gui 2>/dev/null || start framework 2>/dev/null
+    # The restarted UI can come back as a blank page; open the home screen.
+    sleep 10
+    lipc-set-prop com.lab126.appmgrd start app://com.lab126.booklet.home 2>/dev/null
     rm -f "$PIDFILE"
     echo "$(date) stopped" >> "$LOG"
 }
