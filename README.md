@@ -63,6 +63,25 @@ apps themselves: ⌘+ in the browser (GitHub reads well at 125–150%), and larg
 fonts in your editor and terminal. Light mode with *Increase contrast*
 (System Settings → Accessibility → Display) looks best on e-ink.
 
+## Updating
+
+Run `git pull` in the `kindle-hack` folder on each Mac, then plug in the Kindle
+and run **Pair Kindle** once to copy the latest Kindle script onto it. Keep
+every paired Mac up to date: pairing from an outdated Mac puts its older
+Kindle script back.
+
+## Troubleshooting
+
+- **The Kindle shows another Mac's screen.** It connects to the first paired
+  Mac that is streaming. Switch Kindle Monitor off on that Mac, then tap
+  **kindle-monitor** again.
+- **The Kindle says "no Mac found".** Make sure Kindle Monitor is on and both
+  devices are on the same Wi-Fi. If the Mac's address changed, run Pair Kindle
+  again.
+- **The Kindle is stuck on a blank white screen**, or doesn't offer USB when
+  plugged in: hold the power button for about 40 seconds to restart it.
+- **Something failed on the Mac.** Details are in `logs/stream.log`.
+
 ## Uninstall
 
 Double-click **Uninstall.command**. It stops streaming, deletes the virtual
