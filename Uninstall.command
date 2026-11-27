@@ -35,4 +35,4 @@ if [[ -d $KINDLE_VOLUME/documents ]]; then
 fi
 
 rm -rf "$ROOT/.venv" "$ROOT/logs" "$CONFIG"
-announce "Kindle Monitor is uninstalled from this Mac. Open Install to set it up again."
+announce "Uninstalled." "Kindle Monitor is uninstalled from this Mac. Open Install.command to set it up again."

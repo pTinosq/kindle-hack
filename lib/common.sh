@@ -6,15 +6,15 @@ PY=$ROOT/.venv/bin/python
 STREAMER=$ROOT/lib/kindle_stream.py
 KINDLE_VOLUME=/Volumes/Kindle
 
-# Print a message and say it out loud.
+# announce <short spoken text> [longer printed text]
 announce() {
-  echo "$1"
+  echo "${2:-$1}"
   say "$1" >/dev/null 2>&1
 }
 
 ensure_betterdisplay() {
   if [[ ! -x $BD ]]; then
-    announce "BetterDisplay is not installed. Install it from betterdisplay.pro, then try again."
+    announce "BetterDisplay missing." "BetterDisplay is not installed. Install it from betterdisplay.pro, then try again."
     return 1
   fi
   if ! pgrep -x BetterDisplay >/dev/null; then
@@ -57,10 +57,22 @@ is_running() {
 
 load_config() {
   if [[ ! -x $PY || ! -f $CONFIG ]]; then
-    announce "Kindle Monitor is not installed on this Mac. Open Install first."
+    announce "Not installed. Run Install." "Kindle Monitor is not installed on this Mac. Open Install.command first."
     return 1
   fi
+  # Export everything so optional TOUCH_* settings reach the streamer.
+  set -a
   source "$CONFIG"
+  set +a
+}
+
+# Clicks from the touchscreen need the Accessibility permission for the app
+# running this script (usually Terminal). Open the settings page if missing.
+check_accessibility() {
+  if ! "$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import touch; sys.exit(0 if touch.accessibility_allowed() else 1)' "$ROOT/lib" 2>/dev/null; then
+    open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+    announce "Allow Terminal in Accessibility." "To use the Kindle touchscreen, allow Terminal in the Accessibility settings that just opened, then switch Kindle Monitor off and on."
+  fi
 }
 
 # Turn mirroring off and disconnect the Kindle virtual screen.
@@ -80,7 +92,7 @@ start_monitor() {
   kindle=$(bd_tag kindle)
   main=$(bd_tag main)
   if [[ -z $kindle || -z $main ]]; then
-    announce "Could not find the Kindle virtual display. Open Install again."
+    announce "Kindle display missing. Run Install." "Could not find the Kindle virtual display. Open Install.command again."
     return 1
   fi
 
@@ -98,20 +110,26 @@ start_monitor() {
   mkdir -p "$ROOT/logs"
   KINDLE_TOKEN=$TOKEN nohup "$PY" "$STREAMER" --port "$PORT" >"$ROOT/logs/stream.log" 2>&1 &
   disown
-  sleep 4
+  # Wait for the streamer to find the display (it gives up after 20 seconds).
+  for _ in {1..25}; do
+    grep -q "^Streaming" "$ROOT/logs/stream.log" 2>/dev/null && break
+    is_running || break
+    sleep 1
+  done
   if ! is_running; then
     release_display
-    announce "Kindle Monitor failed to start. Details are in the logs folder."
+    announce "Start failed." "Kindle Monitor failed to start. Details are in logs/stream.log:"
     tail -5 "$ROOT/logs/stream.log"
     return 1
   fi
 
   if [[ -z ${PAIRED_IP:-} ]]; then
-    announce "The Kindle is not paired with this Mac yet. Plug it in and open Pair Kindle."
+    announce "Kindle not paired." "The Kindle is not paired with this Mac yet. Plug it in and open Pair Kindle.command."
   elif [[ $(mac_ip) != "$PAIRED_IP" ]]; then
-    announce "This Mac's network address has changed since pairing. Plug in the Kindle and open Pair Kindle again."
+    announce "Network changed. Re-pair the Kindle." "This Mac's network address has changed since pairing. Plug in the Kindle and open Pair Kindle.command again."
   fi
-  announce "Kindle monitor on. Tap kindle monitor on the Kindle."
+  check_accessibility
+  announce "Kindle monitor on." "Kindle monitor on. Tap kindle-monitor on the Kindle."
 }
 
 stop_monitor() {

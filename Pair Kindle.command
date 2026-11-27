@@ -9,13 +9,13 @@ source "$ROOT/lib/common.sh"
 load_config || exit 1
 
 if [[ ! -d $KINDLE_VOLUME/documents ]]; then
-  announce "The Kindle is not connected. Plug it in, wait for it to appear in Finder, then open Pair Kindle again."
+  announce "Kindle not connected." "The Kindle is not connected. Plug it in, wait for it to appear in Finder, then open Pair Kindle again."
   exit 1
 fi
 
 ip=$(mac_ip)
 if [[ -z $ip ]]; then
-  announce "This Mac is not on a network. Connect to Wi-Fi and try again."
+  announce "No network." "This Mac is not on a network. Connect to Wi-Fi and try again."
   exit 1
 fi
 label=$(scutil --get ComputerName | tr -cs 'A-Za-z0-9' '-')
@@ -33,4 +33,4 @@ echo "PAIRED_IP=$ip" >> "$CONFIG"
 
 sync
 diskutil eject "$KINDLE_VOLUME" >/dev/null 2>&1
-announce "Kindle paired with this Mac. You can unplug it now."
+announce "Paired. Unplug the Kindle." "Kindle paired with this Mac. You can unplug it now."

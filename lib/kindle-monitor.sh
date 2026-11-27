@@ -1,15 +1,19 @@
 #!/bin/sh
 # Kindle monitor scriptlet. Tap it in the Kindle library to turn the Kindle
-# into a display for whichever paired Mac is running Kindle Monitor. Tap it
-# again to stop.
+# into a display for whichever paired Mac is running Kindle Monitor.
 #
 # Paired Macs are listed in /mnt/us/kindle-monitor.conf, one per line:
 #   <label> <ip> <port> <token>
 # ("Pair Kindle.command" on each Mac writes its own line.)
 #
+# On start it updates itself from the Mac if the Mac has a newer version,
+# then draws frames from the Mac and forwards touchscreen events back to it.
 # The normal Kindle UI comes back when the Mac stops streaming or has been
 # unreachable for about a minute.
 
+KM_VERSION=2
+
+SELF=/mnt/us/documents/kindle-monitor.sh
 CONF=/mnt/us/kindle-monitor.conf
 DIR=/tmp/kindle-monitor
 LOG=/mnt/us/kindle-monitor.log
@@ -17,7 +21,19 @@ PIDFILE=$DIR/pid
 
 mkdir -p "$DIR"
 
+log() {
+    echo "$(date '+%H:%M:%S') $*" >> "$LOG"
+}
+
+# Send the log (and anything else useful) to the Mac, so problems can be
+# diagnosed without plugging the Kindle in.
+upload() {
+    curl -s -m 10 -T "$2" "http://$MAC:$PORT/upload?name=$1&token=$TOKEN" > /dev/null
+}
+
 restore_ui() {
+    log "restoring UI"
+    upload kindle-monitor.log "$LOG"
     lipc-set-prop com.lab126.powerd preventScreenSaver 0
     eips -c
     start lab126_gui 2>/dev/null || start framework 2>/dev/null
@@ -25,7 +41,6 @@ restore_ui() {
     sleep 10
     lipc-set-prop com.lab126.appmgrd start app://com.lab126.booklet.home 2>/dev/null
     rm -f "$PIDFILE"
-    echo "$(date) stopped" >> "$LOG"
 }
 
 # Print "<ip> <port> <token>" of the first paired Mac that is streaming.
@@ -35,7 +50,7 @@ find_mac() {
         [ -n "$token" ] || continue
         code=$(curl -s -m 3 -o /dev/null -w '%{http_code}' "http://$ip:$port/ping?token=$token")
         if [ "$code" = 200 ]; then
-            echo "$label: found at $ip:$port" >> "$LOG"
+            log "found $label at $ip:$port"
             echo "$ip $port $token"
             return 0
         fi
@@ -43,9 +58,43 @@ find_mac() {
     return 1
 }
 
+# Replace this script with the Mac's copy if that is newer, and say so.
+self_update() {
+    curl -s -m 10 -o "$DIR/new.sh" "http://$MAC:$PORT/kindle-script?token=$TOKEN" || return 1
+    new=$(sed -n 's/^KM_VERSION=//p' "$DIR/new.sh" | head -1)
+    case "$new" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$new" -gt "$KM_VERSION" ] || return 1
+    sh -n "$DIR/new.sh" || return 1
+    cp "$DIR/new.sh" "$SELF" && sync
+    log "updated from version $KM_VERSION to $new"
+    return 0
+}
+
+# The touchscreen is the input device that reports absolute positions.
+touch_device() {
+    awk '/^H: Handlers=/ { h = $0 }
+         /^B: ABS=/ && $2 != "ABS=0" {
+             if (match(h, /event[0-9]+/)) { print substr(h, RSTART, RLENGTH); exit }
+         }' /proc/bus/input/devices
+}
+
+# Stream raw input events to the Mac, reconnecting if the Mac restarts.
+forward_touch() {
+    dev=$(touch_device)
+    if [ -z "$dev" ]; then
+        log "no touchscreen found"
+        return
+    fi
+    log "touchscreen: /dev/input/$dev"
+    while true; do
+        { echo "$TOKEN"; cat "/dev/input/$dev"; } | nc "$MAC" $((PORT + 1))
+        sleep 2
+    done
+}
+
 run() {
     echo $$ > "$PIDFILE"
-    echo "$(date) starting" > "$LOG"
+    echo "$(date) kindle-monitor version $KM_VERSION starting" > "$LOG"
 
     found=""
     for attempt in 1 2 3 4 5 6 7 8 9 10; do
@@ -53,7 +102,7 @@ run() {
         sleep 3
     done
     if [ -z "$found" ]; then
-        echo "no paired Mac is streaming" >> "$LOG"
+        log "no paired Mac is streaming"
         rm -f "$PIDFILE"
         eips 3 30 "Kindle monitor: no Mac found. Start it on the Mac first."
         return
@@ -61,18 +110,28 @@ run() {
     set -- $found
     MAC=$1 PORT=$2 TOKEN=$3
 
-    trap 'restore_ui; exit 0' TERM INT
+    if self_update; then
+        rm -f "$PIDFILE"
+        exec sh "$SELF" --loop
+    fi
+
+    { uname -a; cat /proc/bus/input/devices; } > "$DIR/devices.txt" 2>&1
+    upload kindle-devices.txt "$DIR/devices.txt"
+
+    trap 'restore_ui; trap - TERM INT; kill 0; exit 0' TERM INT
     lipc-set-prop com.lab126.powerd preventScreenSaver 1
     if stop lab126_gui >> "$LOG" 2>&1; then
-        echo "stopped lab126_gui" >> "$LOG"
+        log "stopped lab126_gui"
     elif stop framework >> "$LOG" 2>&1; then
-        echo "stopped framework" >> "$LOG"
+        log "stopped framework"
     else
-        echo "could not stop the Kindle UI" >> "$LOG"
+        log "could not stop the Kindle UI"
     fi
     sleep 2
     eips -c
     eips 3 12 "Kindle monitor: connecting..."
+
+    forward_touch &
 
     last=0
     fails=0
@@ -95,18 +154,20 @@ run() {
                 fails=0
                 ;;
             410)
-                echo "$(date) Mac stopped streaming" >> "$LOG"
+                log "Mac stopped streaming"
                 break
                 ;;
             *)
                 fails=$((fails + 1))
-                echo "$(date) fetch failed: code=$code fails=$fails" >> "$LOG"
+                log "fetch failed: code=$code fails=$fails"
                 [ "$fails" -ge 30 ] && break
                 sleep 2
                 ;;
         esac
     done
     restore_ui
+    trap - TERM INT
+    kill 0
 }
 
 if [ "$1" = "--loop" ]; then

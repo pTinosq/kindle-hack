@@ -9,6 +9,10 @@ already work on it. This script only moves pixels, Mac -> Kindle:
 Frames are served over HTTP. The Kindle runs lib/kindle-monitor.sh, which
 long-polls GET /frame?after=<id>&token=<secret> and draws each PNG with the
 stock `eips`. Requests without the secret from $KINDLE_TOKEN are refused.
+
+The same server hands the Kindle the latest copy of its script
+(GET /kindle-script) and stores the logs it uploads (PUT /upload) in logs/.
+Touchscreen events arrive on the next port up; see touch.py.
 """
 
 import argparse
@@ -16,6 +20,7 @@ import hashlib
 import hmac
 import io
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -26,6 +31,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from PIL import Image, ImageOps
+
+import touch
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+KINDLE_SCRIPT = os.path.join(ROOT, "lib", "kindle-monitor.sh")
+LOG_DIR = os.path.join(ROOT, "logs")
 
 PANEL_W, PANEL_H = 600, 800  # KT3 panel, portrait
 LONG_POLL_SECONDS = 20
@@ -123,17 +134,48 @@ class FrameServer(ThreadingHTTPServer):
 
 def make_handler(store, token):
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
+        def authorized(self):
             url = urlparse(self.path)
             query = parse_qs(url.query)
             given = query.get("token", [""])[0]
             if not hmac.compare_digest(given.encode(), token.encode()):
                 self.send_error(403)
+                return None
+            return url, query
+
+        def send_body(self, body, content_type="application/octet-stream"):
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_PUT(self):
+            parsed = self.authorized()
+            if not parsed:
                 return
+            url, query = parsed
+            name = re.sub(r"[^A-Za-z0-9._-]", "_", query.get("name", ["upload.txt"])[0])
+            length = min(int(self.headers.get("Content-Length", "0")), 2_000_000)
+            if url.path != "/upload" or not name.startswith("kindle-"):
+                self.send_error(404)
+                return
+            os.makedirs(LOG_DIR, exist_ok=True)
+            with open(os.path.join(LOG_DIR, name), "wb") as f:
+                f.write(self.rfile.read(length))
+            self.send_body(b"")
+
+        def do_GET(self):
+            parsed = self.authorized()
+            if not parsed:
+                return
+            url, query = parsed
             if url.path == "/ping":
-                self.send_response(200)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
+                self.send_body(b"")
+                return
+            if url.path == "/kindle-script":
+                with open(KINDLE_SCRIPT, "rb") as f:
+                    self.send_body(f.read(), "text/x-shellscript")
                 return
             if url.path != "/frame":
                 self.send_error(404)
@@ -179,6 +221,11 @@ def main():
                    help="at most one full black/white refresh (clears ghosting) per this many seconds; 0 disables")
     p.add_argument("--black", type=int, default=40, help="gray level at or below which pixels become black")
     p.add_argument("--white", type=int, default=215, help="gray level at or above which pixels become white")
+    p.add_argument("--touch-max", default=os.environ.get("TOUCH_MAX", "600x800"),
+                   help="raw touchscreen range across x down the portrait panel")
+    p.add_argument("--touch-swap", action="store_true", default=os.environ.get("TOUCH_SWAP") == "1")
+    p.add_argument("--touch-flip-x", action="store_true", default=os.environ.get("TOUCH_FLIP_X") == "1")
+    p.add_argument("--touch-flip-y", action="store_true", default=os.environ.get("TOUCH_FLIP_Y") == "1")
     p.add_argument("--dry-run", metavar="DIR", help="write frames to DIR/latest.png instead of serving")
     p.add_argument("--once", action="store_true", help="capture one frame and exit")
     args = p.parse_args()
@@ -191,7 +238,13 @@ def main():
     signal.signal(signal.SIGTERM, stop)
 
     width, height = (int(v) for v in args.size.split("x"))
-    display = find_display_index(width, height)
+    # macOS can take a few seconds to settle after connecting or mirroring.
+    display = None
+    deadline = time.monotonic() + 20
+    while display is None and time.monotonic() < deadline:
+        display = find_display_index(width, height)
+        if display is None:
+            time.sleep(1)
     if display is None:
         sys.exit(f"No {args.size} display found. Is the Kindle virtual display connected and not mirrored?")
 
@@ -207,6 +260,13 @@ def main():
         server = FrameServer((args.bind, args.port), make_handler(store, token))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         target = f"http://{args.bind}:{args.port}"
+
+        max_x, max_y = (int(v) for v in args.touch_max.split("x"))
+        mapper = touch.TouchMapper((width, height), args.rotate, max_x, max_y,
+                                   args.touch_swap, args.touch_flip_x, args.touch_flip_y)
+        touch.serve_touch(args.port + 1, token, mapper,
+                          lambda: touch.display_origin(width, height),
+                          lambda msg: print(msg, flush=True))
     print(f"Streaming display #{display} ({args.size}) -> {target}  [Ctrl-C to stop]", flush=True)
 
     interval = 1.0 / args.fps
