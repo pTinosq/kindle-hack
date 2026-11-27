@@ -1,0 +1,6 @@
+# Per-Mac state created by Install.command
+.venv/
+config.local
+logs/
+__pycache__/
+.DS_Store
